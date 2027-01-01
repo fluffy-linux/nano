@@ -1000,7 +1000,7 @@ void execute_command(const char *command)
 		const char *theshell = getenv("SHELL");
 
 		if (theshell == NULL)
-			theshell = (char *)"/bin/sh";
+			theshell = "sh";
 
 		/* Child: close the unused read end of the output pipe. */
 		close(from_fd[0]);
@@ -1021,10 +1021,12 @@ void execute_command(const char *command)
 		}
 
 		/* Run the given command inside the preferred shell. */
-		execl(theshell, tail(theshell), "-c", should_pipe ? capture_output ?
+		execlp(theshell, tail(theshell), "-c", should_pipe ? capture_output ?
 										&command[1] : &command[2] : command, NULL);
 
-		/* If the exec call returns, there was an error. */
+		/* If the exec call returns, there was an error, which the
+		 * parent shows as it does a command's. */
+		dprintf(STDERR_FILENO, "nano: Cannot run %s: %s\n", theshell, strerror(errno));
 		exit(6);
 	}
 
