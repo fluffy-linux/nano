@@ -27,10 +27,55 @@
 #ifdef HAVE_MAGIC_H
 #include <magic.h>
 #endif
+#ifdef HAVE_LIBMAGIC
+#include <dlfcn.h>
+#endif
 #include <string.h>
 
 static bool defaults_allowed = FALSE;
 		/* Whether ncurses accepts -1 to mean "default color". */
+
+#ifdef HAVE_LIBMAGIC
+/* https://uapi-group.org/specifications/specs/elf_dlopen_metadata/ */
+#define MAGIC_NOTE  "[{\"feature\":\"magic\"," \
+	"\"description\":\"Recognize a file's syntax by its contents\"," \
+	"\"priority\":\"recommended\",\"soname\":[\"libmagic.so.1\"]}]"
+static const struct {
+	unsigned int namesz, descsz, type;
+	char vendor[4];
+	char json[sizeof(MAGIC_NOTE)];
+} magic_note __attribute__((used, aligned(4), section(".note.dlopen"))) = {
+	4, sizeof(MAGIC_NOTE), 0x407c0c0a, "FDO", MAGIC_NOTE
+};
+
+static __typeof__(magic_open) *dl_magic_open = NULL;
+static __typeof__(magic_load) *dl_magic_load;
+static __typeof__(magic_file) *dl_magic_file;
+static __typeof__(magic_error) *dl_magic_error;
+static __typeof__(magic_close) *dl_magic_close;
+
+/* Open libmagic, when it is first wanted.  Return whether it is there. */
+static bool have_libmagic(void)
+{
+	void *library;
+
+	if (dl_magic_open)
+		return TRUE;
+
+	library = dlopen("libmagic.so.1", RTLD_NOW);
+	if (library == NULL ||
+			(*(void **)&dl_magic_load = dlsym(library, "magic_load")) == NULL ||
+			(*(void **)&dl_magic_file = dlsym(library, "magic_file")) == NULL ||
+			(*(void **)&dl_magic_error = dlsym(library, "magic_error")) == NULL ||
+			(*(void **)&dl_magic_close = dlsym(library, "magic_close")) == NULL ||
+			(*(void **)&dl_magic_open = dlsym(library, "magic_open")) == NULL) {
+		statusline(ALERT, _("Cannot use magic: %s"), dlerror());
+		return FALSE;
+	}
+
+	return TRUE;
+}
+#endif
 
 /* Initialize the color pairs for nano's interface. */
 void set_interface_colorpairs(void)
@@ -180,25 +225,25 @@ void find_and_prime_applicable_syntax(void)
 
 #ifdef HAVE_LIBMAGIC
 	/* If we still don't have an answer, try using magic (when requested). */
-	if (sntx == NULL && !inhelp && ISSET(USE_MAGIC)) {
+	if (sntx == NULL && !inhelp && ISSET(USE_MAGIC) && have_libmagic()) {
 		struct stat fileinfo;
 		magic_t cookie = NULL;
 		const char *magicstring = NULL;
 
 		if (stat(openfile->filename, &fileinfo) == 0) {
 			/* Open the magic database and get a diagnosis of the file. */
-			cookie = magic_open(MAGIC_SYMLINK |
+			cookie = dl_magic_open(MAGIC_SYMLINK |
 #ifdef DEBUG
 									MAGIC_DEBUG | MAGIC_CHECK |
 #endif
 									MAGIC_ERROR);
-			if (cookie == NULL || magic_load(cookie, NULL) < 0)
+			if (cookie == NULL || dl_magic_load(cookie, NULL) < 0)
 				statusline(ALERT, _("magic_load() failed: %s"), strerror(errno));
 			else {
-				magicstring = magic_file(cookie, openfile->filename);
+				magicstring = dl_magic_file(cookie, openfile->filename);
 				if (magicstring == NULL)
 					statusline(ALERT, _("magic_file(%s) failed: %s"),
-								openfile->filename, magic_error(cookie));
+								openfile->filename, dl_magic_error(cookie));
 			}
 		}
 
@@ -210,7 +255,7 @@ void find_and_prime_applicable_syntax(void)
 		}
 
 		if (stat(openfile->filename, &fileinfo) == 0)
-			magic_close(cookie);
+			dl_magic_close(cookie);
 	}
 #endif /* HAVE_LIBMAGIC */
 
